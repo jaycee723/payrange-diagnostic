@@ -1,0 +1,48 @@
+Connection Log
+Device: BluKey
+Identifier: EE80B243-CD8D-4B3E-25F5-38B8ED4AD002
+
+1. Starting Connection to BluKey
+   8:57:10 AM · Δ prev: — · Δ connect: before link · Oldest
+2. Connected to BluKey (after 1.00 s)
+   8:57:11 AM · Δ prev: 1.00 s · Δ connect: +0 ms
+3. Pairing/bonding state is not exposed by CoreBluetooth APIs
+   8:57:11 AM · Δ prev: 0 ms · Δ connect: +0 ms
+4. Discovered 3 service(s): DA2B84F1-6279-48DE-BDC0-AFBEA0226079; Device Information (180A); 00001016-D102-11E1-9B23-00025B00A5A5
+   8:57:12 AM · Δ prev: 539 ms · Δ connect: +539 ms
+5. Write length limits - without response: 20, with response: 512
+   8:57:12 AM · Δ prev: 100 ms · Δ connect: +639 ms
+6. Discovered 6 characteristic(s) for service DA2B84F1-6279-48DE-BDC0-AFBEA0226079: 99564A02-DC01-4D3C-B04E-3BB1EF0571B2; A87988B9-694C-479C-900E-95DFA6C00A24; BF03260C-7205-4C25-AF43-93B1C299D159; 18CDA784-4BD3-4370-85BB-BFED91EC86AF; 0A1934F5-24B8-4F13-9842-37BB167C6AFF; FDD6B4D3-046D-4330-BDEC-1FD0C90CB43B
+   8:57:12 AM · Δ prev: 286 ms · Δ connect: +925 ms
+7. Service and characteristic discovery completed
+   8:57:12 AM · Δ prev: 121 ms · Δ connect: +1.05 s
+8. Discovered 4 characteristic(s) for service Device Information (180A): 2A23; 2A28; 2A26; 2A29
+   8:57:12 AM · Δ prev: 90 ms · Δ connect: +1.14 s
+9. Discovered 4 characteristic(s) for service 00001016-D102-11E1-9B23-00025B00A5A5: 00001013-D102-11E1-9B23-00025B00A5A5; 00001018-D102-11E1-9B23-00025B00A5A5; 00001014-D102-11E1-9B23-00025B00A5A5; 00001011-D102-11E1-9B23-00025B00A5A5
+   8:57:13 AM · Δ prev: 300 ms · Δ connect: +1.44 s
+10. Read — 99564A02-DC01-4D3C-B04E-3BB1EF0571B2, 17 byte(s): 01000218001A001C001D001F00210022… (+1 bytes)
+   8:57:13 AM · Δ prev: 59 ms · Δ connect: +1.49 s
+11. Read — A87988B9-694C-479C-900E-95DFA6C00A24, 1 byte(s): 01
+   8:57:13 AM · Δ prev: 60 ms · Δ connect: +1.56 s
+12. Read — 18CDA784-4BD3-4370-85BB-BFED91EC86AF, 20 byte(s): 00000000000000000000000000000000… (+4 bytes)
+   8:57:13 AM · Δ prev: 60 ms · Δ connect: +1.62 s
+13. Read — 0A1934F5-24B8-4F13-9842-37BB167C6AFF, 1 byte(s): 00
+   8:57:13 AM · Δ prev: 150 ms · Δ connect: +1.77 s
+14. Read — FDD6B4D3-046D-4330-BDEC-1FD0C90CB43B, 1 byte(s): 01
+   8:57:13 AM · Δ prev: 60 ms · Δ connect: +1.83 s
+15. Read — System ID (2A23), 8 byte(s): 483B00FEFFE8797C
+   8:57:13 AM · Δ prev: 121 ms · Δ connect: +1.95 s
+16. Read — Software Revision (2A28), 11 byte(s): "Jul 26 2017" · hex 4A756C2032362032303137
+   8:57:13 AM · Δ prev: 90 ms · Δ connect: +2.04 s
+17. Read — Firmware Revision (2A26), 1 byte(s): "5" · hex 35
+   8:57:13 AM · Δ prev: 90 ms · Δ connect: +2.13 s
+18. Read — Manufacturer Name (2A29), 8 byte(s): "PayRange" · hex 50617952616E6765
+   8:57:13 AM · Δ prev: 60 ms · Δ connect: +2.19 s
+19. Read — 00001013-D102-11E1-9B23-00025B00A5A5, 1 byte(s): 01
+   8:57:13 AM · Δ prev: 60 ms · Δ connect: +2.25 s
+20. Read — 00001014-D102-11E1-9B23-00025B00A5A5, 0 byte(s): ∅
+   8:57:14 AM · Δ prev: 90 ms · Δ connect: +2.34 s
+21. Read — 00001011-D102-11E1-9B23-00025B00A5A5, 1 byte(s): 07
+   8:57:14 AM · Δ prev: 150 ms · Δ connect: +2.49 s
+22. Disconnected (final): CBError [6] — Connection Timeout. The connection has timed out unexpectedly. (connected for 10.56 s)
+   8:57:22 AM · Δ prev: 8.07 s · Δ connect: +10.56 s · Latest

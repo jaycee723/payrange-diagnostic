@@ -1,0 +1,6 @@
+{
+  "name": "BluKey BLE Protocol Explorer & Integration Workbench",
+  "description": "Interactive BLE GATT protocol analyzer, reference database, and Swift CoreBluetooth integration workbench for BluKey and laundry machine peripherals.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
