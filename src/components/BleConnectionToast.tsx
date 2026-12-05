@@ -100,7 +100,10 @@ export const BleConnectionToast: React.FC<BleConnectionToastProps> = ({
             <div className="flex items-center gap-2 pt-1 text-[11px] text-slate-400 font-mono">
               <span className="flex items-center gap-1">
                 <Radio className="w-3 h-3 text-cyan-400" />
-                Target: <strong className="text-cyan-300 font-semibold">{disconnectInfo.deviceMac || '48:3B:00:E8:79:7C'}</strong>
+                Target:{' '}
+                <strong className="text-cyan-300 font-semibold">
+                  {disconnectInfo.deviceName ? `${disconnectInfo.deviceName} (${disconnectInfo.deviceMac || 'BLE'})` : disconnectInfo.deviceMac || 'Bluetooth Device'}
+                </strong>
               </span>
             </div>
 

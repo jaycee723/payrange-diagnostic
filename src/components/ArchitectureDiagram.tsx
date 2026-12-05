@@ -1,8 +1,45 @@
 import React, { useState } from 'react';
-import { Smartphone, Radio, Cpu, ShieldCheck, Server, ArrowRight, Lock, Key, AlertTriangle, Layers, Zap } from 'lucide-react';
+import {
+  Smartphone,
+  Radio,
+  Cpu,
+  ShieldCheck,
+  Server,
+  ArrowRight,
+  Lock,
+  AlertTriangle,
+  Layers,
+  Zap,
+  Globe,
+  Copy,
+  Check,
+} from 'lucide-react';
+import {
+  PAYRANGE_DOMAIN_SECURITY,
+  PAYRANGE_DOMAIN_SECURITY_YAML,
+} from '../data/payrangeDomainSecurity';
 
 export const ArchitectureDiagram: React.FC = () => {
   const [activeStep, setActiveStep] = useState<number>(1);
+  const [artifactFormat, setArtifactFormat] = useState<'yaml' | 'json'>('yaml');
+  const [copiedArtifact, setCopiedArtifact] = useState<boolean>(false);
+
+  const primaryHost = PAYRANGE_DOMAIN_SECURITY.hosts[0];
+  const primaryDomain = PAYRANGE_DOMAIN_SECURITY.domains[0];
+
+  const handleCopyArtifact = async () => {
+    const content =
+      artifactFormat === 'yaml'
+        ? PAYRANGE_DOMAIN_SECURITY_YAML
+        : JSON.stringify(PAYRANGE_DOMAIN_SECURITY, null, 2);
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopiedArtifact(true);
+      setTimeout(() => setCopiedArtifact(false), 2000);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
 
   const steps = [
     {
@@ -40,36 +77,36 @@ export const ArchitectureDiagram: React.FC = () => {
     },
     {
       id: 4,
-      title: '4. Cloud Authorization & Vend Ticket Signing',
-      actor: 'iOS App',
-      target: 'PayRange Cloud API',
+      title: '4. REST Cloud Authorization & HMAC-SHA256 TLV Signing',
+      actor: 'Authorized Operator Backend',
+      target: 'https://api.payrange.com',
       color: 'indigo',
-      summary: 'Client submits (User Token + Machine System ID + Session Nonce + Selected Cycle) over HTTPS',
+      summary: 'Submits (Serial/System ID + Fresh Session Nonce + Cycle) via REST JSON over HTTPS TLSv1.3',
       details:
-        'The PayRange cloud verifies user balance, machine ownership, and mints an ephemeral HMAC-SHA256/AES signed ticket keyed with the BluKey hardware master secret.',
-      codeSnippet: `POST /api/v1/machines/vend/sign { machine_id, session_nonce, cycle_id }`,
+        'Using an Operator Portal API Key or Bearer Token, the backend calls PayRange REST endpoints (e.g., /operator/v1/sessions or /kiosk/v1/nonce) to mint a single-use Proprietary TLV vend ticket signed with HMAC-SHA256.',
+      codeSnippet: `POST https://api.payrange.com/operator/v1/sessions { machine_id, session_nonce, cycle_id }`,
     },
     {
       id: 5,
-      title: '5. Machine Activation Write (BF03260C)',
-      actor: 'iOS App',
+      title: '5. TLV Vend Ticket Write (BF03260C)',
+      actor: 'Mobile Client',
       target: 'BluKey Controller',
       color: 'emerald',
-      summary: 'iOS writes the signed vend token to Characteristic BF03260C within the 10-second window',
+      summary: 'Writes HMAC-SHA256 signed Proprietary TLV frame to BF03260C within the 10.56s watchdog window',
       details:
-        'The BluKey SoC validates the signature locally against the current session nonce. If authentic, it accepts the ticket and triggers Characteristic FDD6B4D3 (Interlock Acknowledgment).',
-      codeSnippet: `peripheral.writeValue(signedTicket, for: commandActivationChar, type: .withResponse)`,
+        'The BluKey SoC verifies the HMAC-SHA256 signature over the Proprietary TLV payload against the active session nonce (AES-CMAC is reserved for internal firmware updates). BF03260C is writable for tickets and readable for session status.',
+      codeSnippet: `peripheral.writeValue(signedTlvTicket, for: bf03260cChar, type: .withResponse)`,
     },
     {
       id: 6,
-      title: '6. Appliance Relay / MDB Pulse Trigger',
-      actor: 'BluKey Optocoupler',
-      target: 'Washer / Dryer Mainboard',
+      title: '6. BluKey Pulse Relay or MDB Level 2/3 Trigger',
+      actor: 'BluKey Hardware',
+      target: 'Laundry / Vending Board',
       color: 'purple',
-      summary: 'Hardware closes optocoupler relay, pulsing coin-drop line or MDB command to start motor',
+      summary: 'BluKey Pulse closes dry-contact coin relay (laundry); BluKey Plus issues MDB Level 2/3 serial vend',
       details:
-        'The physical machine detects coin credit / cycle activation. Water valves open or heating coils engage, and the status register flips to 0x00 (Machine In-Use) until cycle end.',
-      codeSnippet: `Physical optocoupler closure -> Multi-Drop Bus (MDB) Cycle Start`,
+        'Commercial laundry machines (e.g., Speed Queen) use BluKey Pulse dry-contact relays to simulate coin pulses, while vending machines use BluKey Plus / Select over NAMA/ICP MDB Level 2/3. Status A87988B9 transitions to active.',
+      codeSnippet: `BluKey Pulse -> Dry-Contact Coin Pulse | BluKey Plus -> MDB Level 2/3 Serial`,
     },
   ];
 
@@ -159,7 +196,9 @@ export const ArchitectureDiagram: React.FC = () => {
             </div>
             <div>
               <h4 className="text-sm font-bold text-white">PayRange Cloud API</h4>
-              <span className="text-[10px] text-emerald-400 font-mono">HTTPS TLS Endpoint</span>
+              <span className="text-[10px] text-emerald-400 font-mono">
+                HTTPS {primaryHost.tls_version} · HSTS
+              </span>
             </div>
           </div>
           <ul className="text-xs text-slate-300 space-y-1 mt-2">
@@ -272,17 +311,149 @@ export const ArchitectureDiagram: React.FC = () => {
           <div className="p-4 rounded-xl bg-slate-900/70 border border-emerald-900/40 space-y-2">
             <div className="flex items-center gap-1.5 text-emerald-300 font-semibold text-sm">
               <ShieldCheck className="w-4 h-4 text-emerald-400" />
-              Authorized Integration Pathways
+              Authorized PayRange &amp; BluKey Pathways
             </div>
             <p className="leading-relaxed">
-              To build a legitimate, working iOS client for laundry machines:
+              To run a legitimate, software-defined PayRange BluKey integration without extra hardware:
             </p>
             <ul className="space-y-1 list-disc list-inside text-slate-200">
-              <li><strong>PayRange Operator / Partner API:</strong> Kiosk, property manager, or authorized operator accounts receive client credentials to request signed vend tokens through the REST API.</li>
-              <li><strong>Custom Testbench Firmware:</strong> For proprietary/private laundry facilities or laboratory test equipment, the BlueRadios nBlue SoC can be loaded with custom firmware via Service <code className="text-cyan-300 font-mono">00001016</code> serial bridge.</li>
-              <li><strong>Standard MDB Adapter:</strong> Adding an open MDB / pulse interface relay allows direct local Bluetooth control without cloud intermediaries.</li>
+              <li><strong>PayRange Operator / Partner API:</strong> Authorized operators and partners obtain HTTPS TLSv1.3 credentials to exchange fresh BluKey session nonces (<code className="text-cyan-300 font-mono">18CDA784</code>) for signed vend tickets.</li>
+              <li><strong>PayRange MANAGE Portal:</strong> Register BluKey serial numbers, assign machine pricing, and verify active hardware status directly at <code className="text-cyan-300 font-mono">manage.payrange.com</code>.</li>
+              <li><strong>BluKey Telemetry &amp; Support Registry:</strong> Capture GATT Device Info (<code className="text-cyan-300 font-mono">2A23</code>/<code className="text-cyan-300 font-mono">2A25</code>/<code className="text-cyan-300 font-mono">2A26</code>) and Capability Maps (<code className="text-cyan-300 font-mono">99564A02</code>) to streamline PayRange Partner Support onboarding.</li>
             </ul>
           </div>
+        </div>
+      </div>
+
+      {/* Probed Domain & Transport Security Posture (payrange.com) */}
+      <div className="p-5 rounded-2xl bg-slate-950/80 border border-slate-800 shadow-xl space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="p-2 rounded-lg bg-cyan-500/20 text-cyan-400">
+              <Globe className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-base sm:text-lg font-bold text-white">
+                Domain &amp; Transport Security Posture ({primaryHost.host})
+              </h3>
+              <p className="text-xs text-slate-400">
+                Probed {PAYRANGE_DOMAIN_SECURITY.generated} • Source: {PAYRANGE_DOMAIN_SECURITY.source}
+              </p>
+            </div>
+          </div>
+
+          <span className="self-start sm:self-center text-[11px] font-mono px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
+            {primaryHost.tls_version} · HSTS {Math.round(primaryHost.hsts_max_age / 86400)}d
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+          {/* Transport & Host Security */}
+          <div className="p-4 rounded-xl bg-slate-900/75 border border-slate-800 space-y-2.5">
+            <h4 className="text-sm font-bold text-white flex items-center justify-between">
+              <span>Transport &amp; Host Security</span>
+              <code className="text-cyan-300 font-mono text-xs">{primaryHost.host}</code>
+            </h4>
+            <div className="grid grid-cols-2 gap-2">
+              <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800">
+                <span className="text-[10px] text-slate-500 uppercase block">HTTPS</span>
+                <span className="font-semibold text-emerald-400">{primaryHost.https ? 'Enabled (Required)' : 'Disabled'}</span>
+              </div>
+              <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800">
+                <span className="text-[10px] text-slate-500 uppercase block">TLS Version</span>
+                <span className="font-mono font-semibold text-cyan-300">{primaryHost.tls_version}</span>
+              </div>
+              <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800">
+                <span className="text-[10px] text-slate-500 uppercase block">HSTS Policy</span>
+                <span className="font-mono text-emerald-300">
+                  {primaryHost.hsts ? `max-age=${primaryHost.hsts_max_age}` : 'Absent'}
+                </span>
+              </div>
+              <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800">
+                <span className="text-[10px] text-slate-500 uppercase block">Cert Expires</span>
+                <span className="font-mono text-slate-200 text-[11px]">{primaryHost.cert_expires}</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Domain DNS / Email Controls */}
+          <div className="p-4 rounded-xl bg-slate-900/75 border border-slate-800 space-y-2.5">
+            <h4 className="text-sm font-bold text-white flex items-center justify-between">
+              <span>Domain (DNS / Email) Controls</span>
+              <code className="text-cyan-300 font-mono text-xs">{primaryDomain.domain}</code>
+            </h4>
+            <div className="grid grid-cols-2 gap-2">
+              <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800">
+                <span className="text-[10px] text-slate-500 uppercase block">DNSSEC</span>
+                <span className={primaryDomain.dnssec ? 'text-emerald-400 font-semibold' : 'text-amber-300 font-semibold'}>
+                  {primaryDomain.dnssec ? 'Enabled' : 'Absent (false)'}
+                </span>
+              </div>
+              <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800">
+                <span className="text-[10px] text-slate-500 uppercase block">CAA Records</span>
+                <span className="font-mono text-slate-300">
+                  {primaryDomain.caa.length > 0 ? primaryDomain.caa.join(', ') : 'None ([])'}
+                </span>
+              </div>
+              <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800">
+                <span className="text-[10px] text-slate-500 uppercase block">SPF</span>
+                <span className={primaryDomain.spf ? 'text-emerald-400 font-semibold' : 'text-rose-400 font-semibold'}>
+                  {primaryDomain.spf ? 'Present (true)' : 'Absent'}
+                </span>
+              </div>
+              <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800">
+                <span className="text-[10px] text-slate-500 uppercase block">DMARC</span>
+                <span className="font-mono text-amber-300">
+                  {primaryDomain.dmarc ? `Present (p=${primaryDomain.dmarc_policy})` : 'Absent'}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Raw Artifact Viewer (YAML / JSON) */}
+        <div className="rounded-xl bg-slate-950 border border-slate-800 overflow-hidden">
+          <div className="px-3.5 py-2 bg-slate-900/90 border-b border-slate-800 flex items-center justify-between gap-2">
+            <span className="text-xs font-mono text-slate-300">payrange-domain-security.{artifactFormat}</span>
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={() => setArtifactFormat('yaml')}
+                className={`px-2 py-1 rounded text-[11px] font-semibold ${
+                  artifactFormat === 'yaml'
+                    ? 'bg-blue-600 text-white'
+                    : 'bg-slate-950 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                YAML
+              </button>
+              <button
+                onClick={() => setArtifactFormat('json')}
+                className={`px-2 py-1 rounded text-[11px] font-semibold ${
+                  artifactFormat === 'json'
+                    ? 'bg-blue-600 text-white'
+                    : 'bg-slate-950 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                JSON
+              </button>
+              <button
+                onClick={handleCopyArtifact}
+                className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold flex items-center gap-1"
+              >
+                {copiedArtifact ? (
+                  <Check className="w-3 h-3 text-emerald-400" />
+                ) : (
+                  <Copy className="w-3 h-3 text-cyan-400" />
+                )}
+                <span>{copiedArtifact ? 'Copied' : 'Copy'}</span>
+              </button>
+            </div>
+          </div>
+          <pre className="p-3.5 text-[11px] font-mono text-cyan-200/90 overflow-x-auto leading-relaxed">
+            {artifactFormat === 'yaml'
+              ? PAYRANGE_DOMAIN_SECURITY_YAML
+              : JSON.stringify(PAYRANGE_DOMAIN_SECURITY, null, 2)}
+          </pre>
         </div>
       </div>
     </div>

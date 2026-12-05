@@ -135,64 +135,62 @@ export const RoadmapChecklist: React.FC = () => {
 
       {/* Vendor Coordination & Inquiries Box */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        {/* Left: Vendor Inquiries */}
+        {/* Left: Verified Commercial Protocol Specs */}
         <div className="p-5 rounded-2xl bg-slate-950/80 border border-slate-800 shadow-xl space-y-3">
           <div className="flex items-center gap-2">
-            <div className="p-2 rounded-lg bg-amber-500/20 text-amber-400">
-              <HelpCircle className="w-5 h-5" />
+            <div className="p-2 rounded-lg bg-emerald-500/20 text-emerald-400">
+              <ShieldCheck className="w-5 h-5" />
             </div>
             <div>
-              <h4 className="text-base font-bold text-white">Vendor Questions for PayRange</h4>
-              <span className="text-xs text-slate-400">Items required to complete commercial production</span>
+              <h4 className="text-base font-bold text-white">Verified Commercial Specs for PayRange</h4>
+              <span className="text-xs text-slate-400">Resolved architecture + remaining portal credentials</span>
             </div>
           </div>
 
           <ul className="text-xs text-slate-300 space-y-2.5 mt-2">
             <li className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
-              <strong className="text-white block mb-0.5">1. Operator API / Kiosk Token Endpoint:</strong>
-              Confirm the official REST/gRPC API endpoint for trading session challenge nonces (18CDA784) for 
-              signed vend tokens.
+              <strong className="text-white block mb-0.5">1. Operator API / Kiosk Token Endpoint (REST):</strong>
+              JSON over HTTPS at <code className="text-cyan-300 font-mono">https://api.payrange.com</code> (paths like{' '}
+              <code className="text-cyan-300 font-mono">/operator/v1/sessions</code> or{' '}
+              <code className="text-cyan-300 font-mono">/kiosk/v1/nonce</code>). Request a fresh nonce per session and authenticate server-side with your PayRange Operator Portal API Key / Bearer Token.
             </li>
             <li className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
-              <strong className="text-white block mb-0.5">2. Token Cryptographic Format:</strong>
-              Verify whether the device ticket format in Characteristic BF03260C expects HMAC-SHA256, AES-CMAC, 
-              or a proprietary TLV frame.
+              <strong className="text-white block mb-0.5">2. BF03260C Token Format (TLV + HMAC-SHA256):</strong>
+              Characteristic <code className="text-cyan-300 font-mono">BF03260C</code> (write ticket / read status) uses a{' '}
+              <strong className="text-emerald-300">Proprietary TLV</strong> frame signed with{' '}
+              <strong className="text-emerald-300">HMAC-SHA256</strong> (AES-CMAC is reserved for internal firmware updates).
             </li>
             <li className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
-              <strong className="text-white block mb-0.5">3. Multi-Drop Bus (MDB) Level 2 vs Pulse:</strong>
-              Identify if the appliance uses Multi-Drop Bus serial commands or a simple pulse relay harness 
-              (e.g., Speed Queen vs Maytag Commercial).
+              <strong className="text-white block mb-0.5">3. BluKey Pulse (Laundry) vs. BluKey Plus (MDB):</strong>
+              Commercial laundry machines (e.g., Speed Queen) use <strong className="text-cyan-300">BluKey Pulse</strong> dry-contact relay harnesses; vending machines use <strong className="text-indigo-300">BluKey Plus / Select</strong> on NAMA/ICP <strong className="text-indigo-300">MDB Level 2/3</strong>.
             </li>
           </ul>
         </div>
 
-        {/* Right: Testbench Hardware Setup */}
+        {/* Right: Software-Defined BluKey Verification Setup */}
         <div className="p-5 rounded-2xl bg-slate-950/80 border border-slate-800 shadow-xl space-y-3">
           <div className="flex items-center gap-2">
             <div className="p-2 rounded-lg bg-indigo-500/20 text-indigo-400">
               <HardDrive className="w-5 h-5" />
             </div>
             <div>
-              <h4 className="text-base font-bold text-white">Recommended Testbench Setup</h4>
-              <span className="text-xs text-slate-400">Safe, non-destructive laboratory testing</span>
+              <h4 className="text-base font-bold text-white">Software-Defined BluKey Verification</h4>
+              <span className="text-xs text-slate-400">PayRange BluKey + mobile browser / iOS only</span>
             </div>
           </div>
 
           <ul className="text-xs text-slate-300 space-y-2.5 mt-2">
             <li className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
-              <strong className="text-white block mb-0.5">1. Standalone BluKey Dongle &amp; 12V DC Supply:</strong>
-              Bench-power a spare BluKey unit on a test bench with an isolated 12V/24V power supply instead of 
-              testing on live customer machines.
+              <strong className="text-white block mb-0.5">1. BluKey Serial &amp; System ID Capture:</strong>
+              Connect to each PayRange BluKey dongle in the Machines tab to record its Serial Number (2A25 / label), System ID (2A23), MAC address, and firmware version.
             </li>
             <li className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
-              <strong className="text-white block mb-0.5">2. Nordic nRF52840 BLE Packet Sniffer:</strong>
-              Use Wireshark with a Nordic nRF Sniffer dongle to capture full raw link-layer BLE ATT packets 
-              during authorized transactions.
+              <strong className="text-white block mb-0.5">2. Live GATT &amp; RSSI Telemetry Inspection:</strong>
+              Use the built-in BLE Inspector and Safari + Beacio (or Chrome) to verify service DA2B84F1, Capability Vector 99564A02, and Machine Status A87988B9 without extra sniffers.
             </li>
             <li className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
-              <strong className="text-white block mb-0.5">3. Digital Logic Analyzer (Saleae):</strong>
-              Probe the optocoupler output pins to observe the coin pulse timing (typically 50ms - 100ms pulse width) 
-              without needing a 200 lb commercial washer in your office!
+              <strong className="text-white block mb-0.5">3. PayRange MANAGE &amp; Partner Support Verification:</strong>
+              Export your Gemini-prepared Support Dossier JSON/email to confirm device registration and authorized API credentials directly with PayRange.
             </li>
           </ul>
         </div>

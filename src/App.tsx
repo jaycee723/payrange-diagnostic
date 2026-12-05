@@ -4,30 +4,39 @@
  */
 
 import React, { useState } from 'react';
+import { BluetoothProvider, useBluetooth } from './context/BluetoothContext';
 import { Header, AppTab } from './components/Header';
-import { SimpleLaundryController } from './components/SimpleLaundryController';
-import { DeviceScannerAndProfiler } from './components/DeviceScannerAndProfiler';
-import { GattExplorer } from './components/GattExplorer';
-import { LogTimelineViewer } from './components/LogTimelineViewer';
-import { ArchitectureDiagram } from './components/ArchitectureDiagram';
-import { SwiftCodeViewer } from './components/SwiftCodeViewer';
+import { UnifiedMachineDashboard } from './components/UnifiedMachineDashboard';
 import { LiveBleWorkbench } from './components/LiveBleWorkbench';
-import { ReferenceImagesViewer } from './components/ReferenceImagesViewer';
-import { RoadmapChecklist } from './components/RoadmapChecklist';
+import { IntegrationHub } from './components/IntegrationHub';
+import { ReferenceLibrary } from './components/ReferenceLibrary';
+import { BleConnectionToast } from './components/BleConnectionToast';
 import { BLUKEY_GATT_SERVICES, BLUKEY_METADATA } from './data/blukeyGattDatabase';
 import { CAPTURED_LOG_EVENTS } from './data/capturedLogs';
-import { Download, Bluetooth, ExternalLink, ShieldCheck, Heart } from 'lucide-react';
+import { PAYRANGE_DOMAIN_SECURITY } from './data/payrangeDomainSecurity';
+import { PAYRANGE_COMMERCIAL_SPECS } from './data/payrangeCommercialSpecs';
+import { Download } from 'lucide-react';
 
-export default function App() {
-  const [activeTab, setActiveTab] = useState<AppTab>('simple');
+const AppShell: React.FC = () => {
+  const [activeTab, setActiveTab] = useState<AppTab>('machines');
+  const {
+    disconnectToast,
+    isReconnecting,
+    reconnectSuccess,
+    reconnectDevice,
+    dismissDisconnectToast,
+    connectedDevice,
+  } = useBluetooth();
 
   const exportFullDatabaseJson = () => {
     const exportData = {
       deviceMetadata: BLUKEY_METADATA,
+      domainSecurity: PAYRANGE_DOMAIN_SECURITY,
+      commercialSpecs: PAYRANGE_COMMERCIAL_SPECS,
       gattServices: BLUKEY_GATT_SERVICES,
       capturedLogEvents: CAPTURED_LOG_EVENTS,
       extractedAt: new Date().toISOString(),
-      schemaVersion: '1.0.0',
+      schemaVersion: '1.2.0',
     };
     const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -42,51 +51,71 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans selection:bg-blue-600 selection:text-white">
-      {/* App Header & Navigation */}
+      {/* Global Real BLE Disconnection Alert & Instant Reconnect Toast */}
+      <BleConnectionToast
+        disconnectInfo={disconnectToast}
+        isReconnecting={isReconnecting}
+        reconnectSuccess={reconnectSuccess}
+        onReconnect={() => {
+          reconnectDevice();
+        }}
+        onDismiss={dismissDisconnectToast}
+      />
+
+      {/* Consolidated 4-Tab Header */}
       <Header activeTab={activeTab} setActiveTab={setActiveTab} />
 
       {/* Main Content Area */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
-        {activeTab === 'simple' && (
-          <SimpleLaundryController
-            onNavigateToProfiler={() => setActiveTab('scanner')}
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+        {activeTab === 'machines' && (
+          <UnifiedMachineDashboard
+            onOpenIntegrationTab={() => setActiveTab('integration')}
           />
         )}
-        {activeTab === 'scanner' && (
-          <DeviceScannerAndProfiler
-            onImportToActivation={(profile) => {
-              setActiveTab('simple');
-            }}
-          />
+        {activeTab === 'inspector' && (
+          <LiveBleWorkbench onOpenSwiftTab={() => setActiveTab('integration')} />
         )}
-        {activeTab === 'explorer' && <GattExplorer />}
-        {activeTab === 'timeline' && <LogTimelineViewer />}
-        {activeTab === 'architecture' && <ArchitectureDiagram />}
-        {activeTab === 'swift' && <SwiftCodeViewer />}
-        {activeTab === 'workbench' && <LiveBleWorkbench />}
-        {activeTab === 'screenshots' && <ReferenceImagesViewer />}
-        {activeTab === 'roadmap' && <RoadmapChecklist />}
+        {activeTab === 'integration' && <IntegrationHub />}
+        {activeTab === 'reference' && <ReferenceLibrary />}
       </main>
 
-      {/* Global Quick Actions Bar */}
-      <div className="border-t border-slate-900 bg-slate-950/90 py-4 px-4 sm:px-8 mt-auto">
+      {/* Compact Footer */}
+      <footer className="border-t border-slate-900 bg-slate-950/90 py-3.5 px-4 sm:px-8 mt-auto">
         <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-400">
           <div className="flex items-center gap-2">
-            <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-            <span>Database Loaded: <strong>3 Services</strong>, <strong>10 Characteristics</strong>, <strong>22 Log Events</strong>, <strong>10 Evidence Screenshots</strong></span>
+            <span
+              className={`h-2 w-2 rounded-full ${
+                connectedDevice ? 'bg-emerald-500 animate-pulse' : 'bg-blue-500'
+              }`}
+            />
+            <span>
+              {connectedDevice ? (
+                <>
+                  Live BLE Connected: <strong className="text-emerald-300">{connectedDevice.name}</strong>
+                </>
+              ) : (
+                'Real Web Bluetooth & Beacio Safari Engine Ready'
+              )}
+            </span>
           </div>
 
-          <div className="flex items-center gap-3">
-            <button
-              onClick={exportFullDatabaseJson}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 transition-colors"
-            >
-              <Download className="w-3.5 h-3.5 text-blue-400" />
-              <span>Export Full JSON Database</span>
-            </button>
-          </div>
+          <button
+            onClick={exportFullDatabaseJson}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 transition-colors"
+          >
+            <Download className="w-3.5 h-3.5 text-blue-400" />
+            <span>Export Reference JSON</span>
+          </button>
         </div>
-      </div>
+      </footer>
     </div>
+  );
+};
+
+export default function App() {
+  return (
+    <BluetoothProvider>
+      <AppShell />
+    </BluetoothProvider>
   );
 }
