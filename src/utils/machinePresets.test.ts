@@ -134,3 +134,42 @@ test('PAYRANGE_COMMERCIAL_SPECS and parseTlvFrameHex validate TLV frames and Blu
   assert.equal(invalidTlv.valid, false);
   assert.match(invalidTlv.error || '', /exceeding frame length/);
 });
+
+test('assembleTlvFrame builds byte-exact PayRange Proprietary TLV hex frames with signature slot tracking', async () => {
+  const { assembleTlvFrame } = await import('../data/payrangeCommercialSpecs');
+
+  const assembled = assembleTlvFrame([
+    {
+      tagHex: '0x01',
+      fieldName: 'Protocol Version',
+      valueHex: '01',
+      purpose: 'PayRange TLV v1',
+    },
+    {
+      tagHex: '02',
+      fieldName: 'Cycle Opcode',
+      valueHex: '0218',
+      purpose: 'Normal Wash cycle',
+    },
+    {
+      tagHex: 'FE',
+      fieldName: 'HMAC-SHA256 Signature Slot',
+      valueHex: '00'.repeat(32),
+      purpose: 'Populated by authorized PayRange REST API',
+      requiresServerSignature: true,
+    },
+  ]);
+
+  assert.equal(assembled.valid, true);
+  assert.equal(assembled.hasUnsignedSignatureSlot, true);
+  assert.equal(assembled.fields.length, 3);
+  assert.equal(assembled.totalBytes, 3 + 4 + 34);
+  assert.equal(assembled.frameHex.startsWith('01010102020218FE20'), true);
+
+  const parsedBack = parseTlvFrameHex(assembled.frameHex);
+  assert.equal(parsedBack.valid, true);
+  assert.equal(parsedBack.fields.length, 3);
+  assert.equal(parsedBack.fields[1].valueHex, '0218');
+  assert.equal(parsedBack.fields[2].tagHex, '0xFE');
+  assert.equal(parsedBack.fields[2].length, 32);
+});

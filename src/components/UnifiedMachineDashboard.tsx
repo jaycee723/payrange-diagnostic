@@ -53,8 +53,16 @@ import {
 import {
   BluKeyHardwareModelId,
   PAYRANGE_COMMERCIAL_SPECS,
-  parseTlvFrameHex,
 } from '../data/payrangeCommercialSpecs';
+import {
+  normalizeTokenInputToHex,
+  parseAndValidateToken168,
+  validateCustomOperatorBackendUrl,
+  type ParsedToken168Result,
+  type TokenHardwareGeneration,
+  type TokenReplayWindowHours,
+} from '../data/payrangeToken168';
+import { Token168Inspector } from './Token168Inspector';
 import { laundryAudio } from '../utils/audioChimes';
 
 interface UnifiedMachineDashboardProps {
@@ -114,10 +122,22 @@ export const UnifiedMachineDashboard: React.FC<UnifiedMachineDashboardProps> = (
   const [selectedCycleOpcode, setSelectedCycleOpcode] = useState<string>('0x0218');
   const [showRegisters, setShowRegisters] = useState<boolean>(false);
 
-  // Command execution state
-  const [authMethod, setAuthMethod] = useState<'token' | 'endpoint'>('token');
+  // Command execution & 168-byte authorized session state
+  const [provisioningSource, setProvisioningSource] = useState<
+    'operator_proxy' | 'custom_backend' | 'manual_entry'
+  >('operator_proxy');
   const [signedTokenHex, setSignedTokenHex] = useState<string>('');
-  const [signingEndpointUrl, setSigningEndpointUrl] = useState<string>('');
+  const [signingEndpointUrl, setSigningEndpointUrl] = useState<string>(
+    'https://api.payrange.com/operator/v1/sessions'
+  );
+  const [maxAgeHours, setMaxAgeHours] = useState<TokenReplayWindowHours>(24);
+  const [hardwareGeneration, setHardwareGeneration] =
+    useState<TokenHardwareGeneration>('gen2');
+  const [expectedFingerprintHex, setExpectedFingerprintHex] = useState<string>('');
+  const [parsed168Token, setParsed168Token] = useState<ParsedToken168Result | null>(null);
+  const [isFetchingSession, setIsFetchingSession] = useState(false);
+  const [sessionFetchError, setSessionFetchError] = useState<string | null>(null);
+  const [lastSessionFetchInfo, setLastSessionFetchInfo] = useState<string | null>(null);
   const [selectedWriteTarget, setSelectedWriteTarget] = useState<string>('');
   const [isExecuting, setIsExecuting] = useState(false);
   const [steps, setSteps] = useState<ActivationStep[]>([]);
@@ -449,45 +469,44 @@ export const UnifiedMachineDashboard: React.FC<UnifiedMachineDashboardProps> = (
       }
 
       updateStep(2, { status: 'running' });
-      let payloadHex = '';
-      if (authMethod === 'endpoint') {
-        const check = validateOperatorEndpointSecurity(signingEndpointUrl);
-        if (!check.valid) {
-          updateStep(2, { status: 'error', detail: 'HTTPS required' });
-          throw new Error(check.message);
+      let rawTokenToDispatch = signedTokenHex.trim();
+
+      if (!rawTokenToDispatch && provisioningSource !== 'manual_entry') {
+        const fetched = await fetchAuthorizedSessionToken(freshNonce);
+        if (!fetched) {
+          updateStep(2, { status: 'error', detail: 'Session fetch failed' });
+          throw new Error('Could not obtain an authorized 168-byte session token from the Operator API.');
         }
-        const resp = await fetch(signingEndpointUrl.trim(), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            deviceId: connectedDevice.id,
-            macAddress: connectedDevice.macAddress,
-            sessionNonceHex: freshNonce,
-            cycleOpcode: selectedCycle?.opcode,
-            applianceType: applianceMode,
-          }),
-        });
-        if (!resp.ok) {
-          const errText = await resp.text().catch(() => resp.statusText);
-          updateStep(2, { status: 'error', detail: `HTTP ${resp.status}` });
-          throw new Error(`Operator API returned HTTP ${resp.status}: ${errText}`);
-        }
-        const json = await resp.json();
-        payloadHex = String(json?.payloadHex || json?.tokenHex || '').trim();
-        if (!payloadHex) {
-          updateStep(2, { status: 'error', detail: 'Missing payloadHex' });
-          throw new Error('Operator API response did not include a "payloadHex" field.');
-        }
-      } else {
-        payloadHex = signedTokenHex.trim();
-        if (!payloadHex) {
-          updateStep(2, { status: 'error', detail: 'Payload required' });
-          throw new Error('Enter an authorized hex command payload or switch to Operator API URL.');
-        }
+        rawTokenToDispatch = fetched;
       }
 
-      const payloadBytes = hexToUint8Array(payloadHex);
-      updateStep(2, { status: 'done', detail: `${payloadBytes.byteLength} bytes` });
+      if (!rawTokenToDispatch) {
+        updateStep(2, { status: 'error', detail: 'Token required' });
+        throw new Error(
+          'Fetch a 168-byte session token via the Operator Proxy / Custom Backend or paste an authorized Hex/Base64 token.'
+        );
+      }
+
+      const preflightToken = parseAndValidateToken168(rawTokenToDispatch, {
+        maxAgeHours,
+        hardwareGeneration,
+        expectedFingerprintHex:
+          expectedFingerprintHex || connectedDevice.systemIdHex || activeProfile?.systemId || null,
+      });
+
+      if (!preflightToken.safeToDispatch) {
+        const firstViolation = preflightToken.checks.find((c) => c.status === 'violation');
+        updateStep(2, { status: 'error', detail: `${preflightToken.violationCount} violation(s)` });
+        throw new Error(
+          `Pre-flight 168-byte token gate blocked dispatch: ${
+            firstViolation ? `${firstViolation.title} — ${firstViolation.remediation}` : 'Resolve all protocol violations first.'
+          }`
+        );
+      }
+
+      const normalized = normalizeTokenInputToHex(rawTokenToDispatch);
+      const payloadBytes = hexToUint8Array(normalized.hex);
+      updateStep(2, { status: 'done', detail: `${payloadBytes.byteLength} bytes validated` });
 
       updateStep(3, { status: 'running' });
       const writeResult = await writeCharacteristic(targetServiceUuid, targetCharUuid, payloadBytes, true);
@@ -504,8 +523,8 @@ export const UnifiedMachineDashboard: React.FC<UnifiedMachineDashboardProps> = (
       laundryAudio.playStartChime();
       setNotice({
         type: 'success',
-        title: 'Command Acknowledged by Machine',
-        message: `Sent ${payloadBytes.byteLength} byte(s) to ${connectedDevice.name} (${targetCharUuid.slice(0, 8).toUpperCase()}).`,
+        title: '168-Byte Session Token Acknowledged',
+        message: `Dispatched ${payloadBytes.byteLength} verified bytes to ${connectedDevice.name} (${targetCharUuid.slice(0, 8).toUpperCase()}).`,
       });
     } catch (err: any) {
       setNotice({
@@ -515,6 +534,87 @@ export const UnifiedMachineDashboard: React.FC<UnifiedMachineDashboardProps> = (
       });
     } finally {
       setIsExecuting(false);
+    }
+  };
+
+  const defaultTargetFingerprint =
+    connectedDevice?.systemIdHex || activeProfile?.systemId || '483B00FEFFE8797C';
+
+  const fetchAuthorizedSessionToken = async (overrideNonceHex?: string): Promise<string | null> => {
+    setIsFetchingSession(true);
+    setSessionFetchError(null);
+    setLastSessionFetchInfo(null);
+
+    try {
+      const mode =
+        provisioningSource === 'custom_backend' ? 'custom_backend' : 'operator_proxy';
+
+      if (mode === 'custom_backend') {
+        const check = validateCustomOperatorBackendUrl(signingEndpointUrl);
+        if (!check.valid) {
+          setSessionFetchError(check.error || 'Enter a valid HTTPS Operator backend URL.');
+          return null;
+        }
+      }
+
+      const resp = await fetch('/api/payrange/sessions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode,
+          customEndpointUrl: mode === 'custom_backend' ? signingEndpointUrl.trim() : undefined,
+          deviceId:
+            connectedDevice?.id ||
+            activeProfile?.id ||
+            expectedFingerprintHex ||
+            defaultTargetFingerprint,
+          machineId: activeProfile?.id || connectedDevice?.name || 'blukey-machine',
+          systemIdHex:
+            connectedDevice?.systemIdHex ||
+            activeProfile?.systemId ||
+            expectedFingerprintHex ||
+            defaultTargetFingerprint,
+          serialNumber: connectedDevice?.serialNumber || activeProfile?.serialNumber || undefined,
+          hardwareModel: activeProfile?.hardwareModel || 'blukey_pulse',
+          cycleOpcode: selectedCycle?.opcode || '0x0218',
+          cycleName: selectedCycle?.name || 'Normal Wash',
+          sessionNonceHex: overrideNonceHex || connectedDevice?.sessionNonceHex || undefined,
+        }),
+      });
+
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        const errMsg =
+          (data as { error?: string })?.error ||
+          `Session proxy returned HTTP ${resp.status}.`;
+        setSessionFetchError(errMsg);
+        return null;
+      }
+
+      const fetchedHex = String(
+        (data as { normalizedHex?: string; tokenRaw?: string }).normalizedHex ||
+          (data as { tokenRaw?: string }).tokenRaw ||
+          ''
+      );
+      if (!fetchedHex) {
+        setSessionFetchError('Session proxy returned an empty token.');
+        return null;
+      }
+
+      setSignedTokenHex(fetchedHex);
+      setLastSessionFetchInfo(
+        `Fetched ${(data as { byteLength?: number }).byteLength ?? 0}B token from ${
+          (data as { endpointHost?: string }).endpointHost || 'Operator API'
+        }`
+      );
+      return fetchedHex;
+    } catch (err: unknown) {
+      setSessionFetchError(
+        err instanceof Error ? err.message : 'Unable to reach server session proxy.'
+      );
+      return null;
+    } finally {
+      setIsFetchingSession(false);
     }
   };
 
@@ -1091,7 +1191,7 @@ export const UnifiedMachineDashboard: React.FC<UnifiedMachineDashboardProps> = (
           </div>
         </section>
 
-        {/* STEP 3: Start Machine (Authorized Command) */}
+        {/* STEP 3: Start Machine (Authorized 168-Byte Session Provisioning & Dispatch) */}
         <section className="lg:col-span-6 p-5 sm:p-6 rounded-3xl bg-slate-900/90 border border-slate-800 shadow-xl flex flex-col justify-between space-y-4">
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1099,29 +1199,39 @@ export const UnifiedMachineDashboard: React.FC<UnifiedMachineDashboardProps> = (
                 <ShieldCheck className="w-5 h-5 text-emerald-400" />
                 <div>
                   <h2 className="text-base sm:text-lg font-extrabold text-white">3. Start Machine</h2>
-                  <p className="text-xs text-slate-400">Send authorized BLE command</p>
+                  <p className="text-xs text-slate-400">Authorized 168-byte BF03260C dispatch</p>
                 </div>
               </div>
 
-              <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800 text-xs">
-                <button
-                  onClick={() => setAuthMethod('token')}
-                  className={`px-2.5 py-1.5 rounded-lg font-semibold flex items-center gap-1 ${
-                    authMethod === 'token' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <KeyRound className="w-3.5 h-3.5 text-cyan-400" />
-                  <span>Hex Token</span>
-                </button>
-                <button
-                  onClick={() => setAuthMethod('endpoint')}
-                  className={`px-2.5 py-1.5 rounded-lg font-semibold flex items-center gap-1 ${
-                    authMethod === 'endpoint' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <Globe className="w-3.5 h-3.5 text-blue-400" />
-                  <span>Operator API</span>
-                </button>
+              <div className="flex flex-wrap items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800 text-[11px]">
+                {(
+                  [
+                    { id: 'operator_proxy', label: 'Operator Proxy', icon: ShieldCheck },
+                    { id: 'custom_backend', label: 'Custom HTTPS', icon: Globe },
+                    { id: 'manual_entry', label: 'Manual Entry', icon: KeyRound },
+                  ] as const
+                ).map((src) => {
+                  const Icon = src.icon;
+                  const active = provisioningSource === src.id;
+                  return (
+                    <button
+                      key={src.id}
+                      type="button"
+                      onClick={() => {
+                        setProvisioningSource(src.id);
+                        setSessionFetchError(null);
+                      }}
+                      className={`px-2.5 py-1.5 rounded-lg font-semibold flex items-center gap-1 transition-colors ${
+                        active
+                          ? 'bg-blue-600 text-white shadow-sm'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <Icon className="w-3 h-3" />
+                      <span>{src.label}</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -1145,121 +1255,126 @@ export const UnifiedMachineDashboard: React.FC<UnifiedMachineDashboardProps> = (
               </div>
             )}
 
-            {authMethod === 'token' ? (
-              <div className="space-y-2">
-                <label htmlFor="hex-token-input" className="text-xs font-semibold text-slate-300">
-                  Authorized PayRange Vend Ticket (Proprietary TLV · HMAC-SHA256 for BF03260C)
-                </label>
-                <input
-                  id="hex-token-input"
-                  type="text"
-                  value={signedTokenHex}
-                  onChange={(e) => setSignedTokenHex(e.target.value)}
-                  placeholder="Paste HMAC-SHA256 signed TLV hex (e.g., 0102A5B6...)"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500"
-                />
-                {signedTokenHex.trim() && (() => {
-                  const tlv = parseTlvFrameHex(signedTokenHex);
-                  return (
-                    <div className="p-2.5 rounded-xl bg-slate-950/90 border border-slate-800 space-y-1.5 text-[11px]">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-slate-300">
-                          TLV Frame Inspector ({tlv.totalBytes} bytes)
-                        </span>
-                        <span
-                          className={`font-mono ${
-                            tlv.valid ? 'text-emerald-300' : 'text-amber-300'
-                          }`}
-                        >
-                          {tlv.valid
-                            ? `${tlv.fields.length} TLV field(s) parsed`
-                            : 'Raw / partial TLV'}
-                        </span>
-                      </div>
-                      {tlv.fields.length > 0 ? (
-                        <div className="flex flex-wrap gap-1.5">
-                          {tlv.fields.slice(0, 6).map((f, idx) => (
-                            <span
-                              key={idx}
-                              className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 font-mono text-[10px] text-cyan-200"
-                            >
-                              T:{f.tagHex} L:{f.length} V:{f.valueHex.slice(0, 12)}
-                              {f.valueHex.length > 12 ? '…' : ''}
-                            </span>
-                          ))}
-                        </div>
-                      ) : (
-                        <p className="text-amber-300/90">{tlv.error}</p>
-                      )}
-                    </div>
-                  );
-                })()}
-                <p className="text-[11px] text-slate-400 leading-relaxed">
-                  Characteristic <code className="text-cyan-300 font-mono">BF03260C</code> verifies single-use <strong>Proprietary TLV</strong> frames signed with <strong>HMAC-SHA256</strong> bound to a fresh session nonce within 10.56s.
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-2">
-                <label htmlFor="operator-api-input" className="text-xs font-semibold text-slate-300">
-                  Authorized PayRange REST Operator Endpoint (HTTPS · TLSv1.3)
-                </label>
-                <input
-                  id="operator-api-input"
-                  type="url"
-                  value={signingEndpointUrl}
-                  onChange={(e) => setSigningEndpointUrl(e.target.value)}
-                  placeholder="https://api.payrange.com/operator/v1/sessions"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500"
-                />
-                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                  <span className="text-slate-500">REST paths:</span>
-                  {PAYRANGE_COMMERCIAL_SPECS.api.sessionNonceEndpoints.map((ep) => (
-                    <button
-                      key={ep}
-                      type="button"
-                      onClick={() => setSigningEndpointUrl(ep)}
-                      className="px-2 py-0.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 font-mono text-cyan-300"
-                    >
-                      {ep.replace('https://api.payrange.com', '')}
-                    </button>
-                  ))}
-                </div>
-                {signingEndpointUrl.trim() ? (
-                  (() => {
-                    const check = validateOperatorEndpointSecurity(signingEndpointUrl);
-                    return (
-                      <p
-                        className={`text-[11px] ${
-                          check.valid
-                            ? check.isHttps
-                              ? 'text-emerald-300'
-                              : 'text-amber-300'
-                            : 'text-rose-300'
-                        }`}
-                      >
-                        {check.message}
+            {/* Session Provisioning Controls (Operator Proxy / Custom External HTTPS Backend) */}
+            {provisioningSource !== 'manual_entry' && (
+              <div className="p-3.5 rounded-2xl bg-slate-950/90 border border-slate-800 space-y-2.5">
+                {provisioningSource === 'operator_proxy' ? (
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="text-xs font-bold text-white">
+                        Server-Side PayRange Operator Proxy
                       </p>
-                    );
-                  })()
+                      <p className="text-[11px] text-slate-400 leading-relaxed">
+                        Relays via <code className="font-mono text-cyan-300">POST /api/payrange/sessions</code> to{' '}
+                        <code className="font-mono text-cyan-300">api.payrange.com</code> using server-held credentials.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => fetchAuthorizedSessionToken()}
+                      disabled={isFetchingSession}
+                      className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 flex-shrink-0 disabled:opacity-50"
+                    >
+                      {isFetchingSession ? (
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="w-3.5 h-3.5" />
+                      )}
+                      <span>{isFetchingSession ? 'Fetching...' : 'Fetch Session Token'}</span>
+                    </button>
+                  </div>
                 ) : (
-                  <p className="text-[11px] text-slate-400 leading-relaxed">
-                    Route requests through your authorized server proxy with your PayRange Operator Portal Bearer Token / API Key, or see{' '}
-                    {onOpenIntegrationTab ? (
+                  <div className="space-y-2">
+                    <label
+                      htmlFor="operator-api-input"
+                      className="text-xs font-semibold text-slate-300 block"
+                    >
+                      Custom External HTTPS Operator Backend URL
+                    </label>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        id="operator-api-input"
+                        type="url"
+                        value={signingEndpointUrl}
+                        onChange={(e) => setSigningEndpointUrl(e.target.value)}
+                        placeholder="https://api.payrange.com/operator/v1/sessions"
+                        className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs font-mono text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500"
+                      />
                       <button
                         type="button"
-                        onClick={onOpenIntegrationTab}
-                        className="text-cyan-400 hover:underline font-semibold"
+                        onClick={() => fetchAuthorizedSessionToken()}
+                        disabled={isFetchingSession}
+                        className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 flex-shrink-0 disabled:opacity-50"
                       >
-                        Integration Hub
+                        {isFetchingSession ? (
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Globe className="w-3.5 h-3.5" />
+                        )}
+                        <span>{isFetchingSession ? 'Fetching...' : 'Fetch Session Token'}</span>
                       </button>
-                    ) : (
-                      'Integration Hub'
-                    )}{' '}
-                    for the full commercial specification.
-                  </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className="text-slate-500">REST paths:</span>
+                      {PAYRANGE_COMMERCIAL_SPECS.api.sessionNonceEndpoints.map((ep) => (
+                        <button
+                          key={ep}
+                          type="button"
+                          onClick={() => setSigningEndpointUrl(ep)}
+                          className="px-2 py-0.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 font-mono text-cyan-300"
+                        >
+                          {ep.replace('https://api.payrange.com', '')}
+                        </button>
+                      ))}
+                    </div>
+                    {signingEndpointUrl.trim() && (() => {
+                      const check = validateOperatorEndpointSecurity(signingEndpointUrl);
+                      return (
+                        <p
+                          className={`text-[11px] ${
+                            check.valid
+                              ? check.isHttps
+                                ? 'text-emerald-300'
+                                : 'text-amber-300'
+                              : 'text-rose-300'
+                          }`}
+                        >
+                          {check.message}
+                        </p>
+                      );
+                    })()}
+                  </div>
+                )}
+
+                {sessionFetchError && (
+                  <div className="p-2.5 rounded-xl bg-rose-950/45 border border-rose-500/40 text-[11px] text-rose-200 flex items-start gap-2">
+                    <AlertTriangle className="w-3.5 h-3.5 text-rose-400 flex-shrink-0 mt-0.5" />
+                    <span className="break-words">{sessionFetchError}</span>
+                  </div>
+                )}
+                {lastSessionFetchInfo && (
+                  <div className="p-2.5 rounded-xl bg-emerald-950/35 border border-emerald-500/35 text-[11px] text-emerald-200 flex items-center gap-2">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
+                    <span>{lastSessionFetchInfo}</span>
+                  </div>
                 )}
               </div>
             )}
+
+            {/* Shared 168-Byte Protocol Inspector & Pre-Flight Replay Guard */}
+            <Token168Inspector
+              tokenInput={signedTokenHex}
+              onTokenInputChange={setSignedTokenHex}
+              maxAgeHours={maxAgeHours}
+              onMaxAgeHoursChange={setMaxAgeHours}
+              hardwareGeneration={hardwareGeneration}
+              onHardwareGenerationChange={setHardwareGeneration}
+              expectedFingerprintHex={expectedFingerprintHex}
+              onExpectedFingerprintHexChange={setExpectedFingerprintHex}
+              defaultDeviceFingerprint={defaultTargetFingerprint}
+              compact
+              onParsedChange={setParsed168Token}
+            />
 
             {steps.length > 0 && (
               <div className="p-3 rounded-2xl bg-slate-950/80 border border-slate-800 space-y-1.5">
@@ -1287,7 +1402,11 @@ export const UnifiedMachineDashboard: React.FC<UnifiedMachineDashboardProps> = (
 
           <button
             onClick={handleExecuteActivation}
-            disabled={!connectedDevice || isExecuting}
+            disabled={
+              !connectedDevice ||
+              isExecuting ||
+              Boolean(parsed168Token && !parsed168Token.safeToDispatch)
+            }
             className="w-full py-3.5 px-5 rounded-2xl bg-gradient-to-r from-emerald-600 via-teal-500 to-cyan-500 hover:from-emerald-500 hover:to-cyan-400 text-white font-extrabold text-sm sm:text-base shadow-lg shadow-emerald-600/20 flex items-center justify-center gap-2 transition-all active:scale-[0.99] disabled:opacity-45 disabled:cursor-not-allowed"
           >
             {isExecuting ? (
@@ -1297,10 +1416,12 @@ export const UnifiedMachineDashboard: React.FC<UnifiedMachineDashboardProps> = (
             )}
             <span>
               {isExecuting
-                ? 'Sending BLE Command...'
-                : connectedDevice
-                ? `Start ${selectedCycle?.name || 'Cycle'}`
-                : 'Connect a BluKey Machine Above First'}
+                ? 'Writing to BF03260C...'
+                : parsed168Token && !parsed168Token.safeToDispatch
+                  ? `Blocked (${parsed168Token.violationCount} Violation${parsed168Token.violationCount === 1 ? '' : 's'}) — Resolve Above`
+                  : connectedDevice
+                    ? `Write to BF03260C · ${selectedCycle?.name || 'Cycle'}`
+                    : 'Connect a BluKey Machine Above First'}
             </span>
           </button>
         </section>

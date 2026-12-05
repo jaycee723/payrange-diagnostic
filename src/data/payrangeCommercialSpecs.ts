@@ -203,3 +203,100 @@ export function parseTlvFrameHex(hexInput: string): TlvParseResult {
     trailingBytes: 0,
   };
 }
+
+export interface TlvBuilderField {
+  tagHex: string;
+  fieldName: string;
+  valueHex: string;
+  purpose: string;
+  requiresServerSignature?: boolean;
+}
+
+export interface AssembledTlvField extends TlvBuilderField {
+  normalizedTagHex: string;
+  lengthBytes: number;
+  normalizedValueHex: string;
+  segmentHex: string;
+}
+
+export interface AssembledTlvFrame {
+  valid: boolean;
+  frameHex: string;
+  totalBytes: number;
+  fields: AssembledTlvField[];
+  hasUnsignedSignatureSlot: boolean;
+  error?: string;
+}
+
+function normalizeHexBytes(raw: string): string {
+  const cleaned = raw.replace(/0x/gi, '').replace(/[^0-9a-fA-F]/g, '').toUpperCase();
+  if (cleaned.length % 2 !== 0) {
+    return `0${cleaned}`;
+  }
+  return cleaned;
+}
+
+/**
+ * Deterministically encodes an ordered list of TLV fields into a byte-exact PayRange
+ * Proprietary TLV hex frame ([1-byte Tag][1-byte Length][N-byte Value]) and verifies round-trip parsing.
+ */
+export function assembleTlvFrame(inputFields: TlvBuilderField[]): AssembledTlvFrame {
+  if (!Array.isArray(inputFields) || inputFields.length === 0) {
+    return {
+      valid: false,
+      frameHex: '',
+      totalBytes: 0,
+      fields: [],
+      hasUnsignedSignatureSlot: false,
+      error: 'At least one TLV field is required.',
+    };
+  }
+
+  const assembled: AssembledTlvField[] = [];
+  let hasUnsignedSignatureSlot = false;
+
+  for (const field of inputFields) {
+    const tagClean = normalizeHexBytes(field.tagHex || '01').slice(-2).padStart(2, '0');
+    const valClean = normalizeHexBytes(field.valueHex || '');
+    const byteLen = valClean.length / 2;
+
+    if (byteLen > 255) {
+      return {
+        valid: false,
+        frameHex: '',
+        totalBytes: 0,
+        fields: [],
+        hasUnsignedSignatureSlot: false,
+        error: `Field "${field.fieldName}" exceeds single-byte TLV length maximum (255 bytes).`,
+      };
+    }
+
+    const lenHex = byteLen.toString(16).toUpperCase().padStart(2, '0');
+    const segmentHex = `${tagClean}${lenHex}${valClean}`;
+
+    if (field.requiresServerSignature) {
+      hasUnsignedSignatureSlot = true;
+    }
+
+    assembled.push({
+      ...field,
+      normalizedTagHex: `0x${tagClean}`,
+      lengthBytes: byteLen,
+      normalizedValueHex: valClean,
+      segmentHex,
+    });
+  }
+
+  const frameHex = assembled.map((f) => f.segmentHex).join('');
+  const verified = parseTlvFrameHex(frameHex);
+
+  return {
+    valid: verified.valid,
+    frameHex,
+    totalBytes: verified.totalBytes,
+    fields: assembled,
+    hasUnsignedSignatureSlot,
+    error: verified.error,
+  };
+}
+

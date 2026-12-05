@@ -158,3 +158,109 @@ test('PAYRANGE_DOMAIN_SECURITY and validateOperatorEndpointSecurity enforce HTTP
   const localDev = validateOperatorEndpointSecurity('http://localhost:8080/sign');
   assert.equal(localDev.valid, true);
 });
+
+test('evaluateGattAgainstDomainSecurity validates BluKey GATT signature and flags protocol violations', async () => {
+  const { evaluateGattAgainstDomainSecurity } = await import('../data/payrangeDomainSecurity');
+
+  // 1. Valid BluKey GATT signature with HTTPS endpoint (post-cert-probe date)
+  const validReport = evaluateGattAgainstDomainSecurity({
+    source: 'live_ble',
+    deviceName: 'PayRange BluKey #4',
+    serviceUuids: [
+      'da2b84f1-6279-48de-bdc0-afbea0226079',
+      '0000180a-0000-1000-8000-00805f9b34fb',
+    ],
+    characteristicUuids: [
+      'bf03260c-7205-4c25-af43-93b1c299d159',
+      '18cda784-4bd3-4370-85bb-bfed91ec86af',
+      'a87988b9-2437-498c-947f-8700f8e9e862',
+    ],
+    writableCharacteristicUuids: ['bf03260c-7205-4c25-af43-93b1c299d159'],
+    systemIdHex: '483B00FEFFE8797C',
+    serialNumber: 'BK-904182',
+    sessionNonceHex: 'A1B2C3D4E5F60708',
+    machineStatusHex: '01',
+    operatorEndpointUrl: 'https://api.payrange.com/operator/v1/sessions',
+    browserIsSecureContext: true,
+    now: new Date('2026-12-05T14:00:00Z'),
+  });
+
+  assert.equal(validReport.safeToSendPayload, true);
+  assert.equal(validReport.violationCount, 0);
+  assert.equal(validReport.overallStatus, 'warning');
+  assert.equal(
+    validReport.checks.find((c) => c.id === 'gatt_primary_service')?.status,
+    'pass'
+  );
+  assert.equal(
+    validReport.checks.find((c) => c.id === 'gatt_token_pipe')?.status,
+    'pass'
+  );
+  assert.equal(
+    validReport.checks.find((c) => c.id === 'gatt_session_nonce')?.status,
+    'pass'
+  );
+  assert.equal(
+    validReport.checks.find((c) => c.id === 'domain_https_tls')?.status,
+    'pass'
+  );
+  // Real PAYRANGE_DOMAIN_SECURITY constraints: cert probe expiry & DNSSEC/CAA/DMARC advisories
+  assert.equal(
+    validReport.checks.find((c) => c.id === 'domain_cert_expiry')?.status,
+    'warn'
+  );
+  assert.equal(
+    validReport.checks.find((c) => c.id === 'domain_dns_trust')?.status,
+    'warn'
+  );
+
+  // 2. Hard protocol violations: missing DA2B84F1, non-writable BF03260C, missing nonce, busy machine, HTTP endpoint, insecure context
+  const violationReport = evaluateGattAgainstDomainSecurity({
+    source: 'live_ble',
+    deviceName: 'Unknown Peripheral',
+    serviceUuids: ['0000180a-0000-1000-8000-00805f9b34fb'],
+    characteristicUuids: ['bf03260c-7205-4c25-af43-93b1c299d159'],
+    writableCharacteristicUuids: [],
+    systemIdHex: null,
+    serialNumber: null,
+    sessionNonceHex: null,
+    machineStatusHex: '02',
+    operatorEndpointUrl: 'http://api.payrange.com/operator/v1/sessions',
+    browserIsSecureContext: false,
+    now: new Date('2026-08-01T12:00:00Z'),
+  });
+
+  assert.equal(violationReport.safeToSendPayload, false);
+  assert.equal(violationReport.overallStatus, 'violation');
+  assert.equal(violationReport.violationCount, 6);
+  assert.equal(
+    violationReport.checks.find((c) => c.id === 'gatt_primary_service')?.status,
+    'violation'
+  );
+  assert.equal(
+    violationReport.checks.find((c) => c.id === 'gatt_token_pipe')?.status,
+    'violation'
+  );
+  assert.equal(
+    violationReport.checks.find((c) => c.id === 'gatt_session_nonce')?.status,
+    'violation'
+  );
+  assert.equal(
+    violationReport.checks.find((c) => c.id === 'gatt_machine_readiness')?.status,
+    'violation'
+  );
+  assert.equal(
+    violationReport.checks.find((c) => c.id === 'domain_https_tls')?.status,
+    'violation'
+  );
+  assert.equal(
+    violationReport.checks.find((c) => c.id === 'browser_secure_context')?.status,
+    'violation'
+  );
+  // On 2026-08-01, cert expires Sep 25 2026 (>30 days out) -> pass
+  assert.equal(
+    violationReport.checks.find((c) => c.id === 'domain_cert_expiry')?.status,
+    'pass'
+  );
+});
+
