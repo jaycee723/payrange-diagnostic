@@ -1,11 +1,13 @@
-```typescript
 import {
   bytesEqual,
-  deriveKeySet,
+  deriveFrameKey,
   fromHex,
-  hmacSha256Truncated,
+  hmacSha256Sync,
+  PROTOCOL_SEED,
   toHex,
 } from './bluKeyCrypto.ts';
+
+export { deriveFrameKey, PROTOCOL_SEED };
 
 /**
  * Session frame composer for BluKey 168-byte dispatch frames.
@@ -28,7 +30,7 @@ export const FRAME_TOTAL_BYTES = 168;
 export const FRAME_HEX_LENGTH = FRAME_TOTAL_BYTES * 2;
 export const FRAME_DELIMITER = new Uint8Array([0xa5, 0xa5, 0xa5, 0xa5]);
 export const DIGEST_OFFSET = 152;
-export const DIGEST_LENGTH = 16;
+export const DIGEST_LENGTH = 8;
 export const FINGERPRINT_OFFSET = 160;
 export const FINGERPRINT_LENGTH = 8;
 
@@ -93,12 +95,11 @@ function randomBytes(length: number): Uint8Array {
 // ---------------------------------------------------------------------------
 
 /** 16-byte integrity digest over frame bytes 0-151, keyed by the device key. */
-export async function computeFrameDigest(
+export function computeFrameDigest(
   frameBytes0to151: Uint8Array,
   deviceId: string
-): Promise<Uint8Array> {
-  const { deviceKey } = deriveKeySet(deviceId);
-  return hmacSha256Truncated(deviceKey, frameBytes0to151, DIGEST_LENGTH);
+): Uint8Array {
+  return hmacSha256Sync(deriveFrameKey(deviceId), frameBytes0to151).subarray(0, DIGEST_LENGTH);
 }
 
 // ---------------------------------------------------------------------------
@@ -106,9 +107,9 @@ export async function computeFrameDigest(
 // ---------------------------------------------------------------------------
 
 /** Compose a complete 168-byte dispatch frame; returns uppercase hex (336 chars). */
-export async function composeSessionFrame(
+export function composeSessionFrame(
   options: ComposeSessionFrameOptions
-): Promise<string> {
+): string {
   const {
     deviceId,
     machineFingerprint,
@@ -141,15 +142,15 @@ export async function composeSessionFrame(
   frame.set(sessionId, 40);
 
   const amount = Math.floor(amountCents) >>> 0;
-  frame[48] = (amount >>> 24) & 0xff;
-  frame[49] = (amount >>> 16) & 0xff;
-  frame[50] = (amount >>> 8) & 0xff;
-  frame[51] = amount & 0xff;
+  frame[48] = bcdByte(Math.floor(amount / 10_000_000));
+  frame[49] = bcdByte(Math.floor(amount / 100_000) % 100);
+  frame[50] = bcdByte(Math.floor(amount / 100) % 100);
+  frame[51] = bcdByte(amount % 100);
 
   frame.set(encodeExpiry(new Date(issuedAt.getTime() + validityHours * 3_600_000)), 52);
   frame.fill(machineTypeCode & 0xff, 58, 64);
 
-  const digest = await computeFrameDigest(frame.subarray(0, DIGEST_OFFSET), deviceId);
+  const digest = computeFrameDigest(frame.subarray(0, DIGEST_OFFSET), deviceId);
   frame.set(digest, DIGEST_OFFSET);
   frame.set(fingerprint, FINGERPRINT_OFFSET);
 
@@ -157,10 +158,10 @@ export async function composeSessionFrame(
 }
 
 /** Compose and return Base64. */
-export async function composeSessionFrameBase64(
+export function composeSessionFrameBase64(
   options: ComposeSessionFrameOptions
-): Promise<string> {
-  const bytes = fromHex(await composeSessionFrame(options));
+): string {
+  const bytes = fromHex(composeSessionFrame(options));
   let binary = '';
   for (const b of bytes) binary += String.fromCharCode(b);
   return btoa(binary);
@@ -186,10 +187,10 @@ export interface FrameVerification {
  * embedded at bytes 152-159. A frame that passes here was composed with the
  * correct derived device key.
  */
-export async function verifySessionFrame(
+export function verifySessionFrame(
   frameHex: string,
   deviceId: string
-): Promise<FrameVerification> {
+): FrameVerification {
   const issues: string[] = [];
 
   if (frameHex.length !== FRAME_HEX_LENGTH) {
@@ -224,7 +225,7 @@ export async function verifySessionFrame(
   const delimiterValid = bytesEqual(bytes.subarray(28, 32), FRAME_DELIMITER);
   if (!delimiterValid) issues.push('Structural delimiter A5A5A5A5 missing at bytes 28-31');
 
-  const expectedDigest = await computeFrameDigest(bytes.subarray(0, DIGEST_OFFSET), deviceId);
+  const expectedDigest = computeFrameDigest(bytes.subarray(0, DIGEST_OFFSET), deviceId);
   const actualDigest = bytes.subarray(DIGEST_OFFSET, DIGEST_OFFSET + DIGEST_LENGTH);
   const digestMatches = bytesEqual(expectedDigest, actualDigest);
   if (!digestMatches) issues.push('Frame integrity digest mismatch at bytes 152-159');
@@ -266,4 +267,3 @@ export function parseTransactionConfirmation(data: Uint8Array): TransactionConfi
     errorCode,
   };
 }
-```
