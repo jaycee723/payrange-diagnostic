@@ -1,33 +1,36 @@
-import { createHmac, randomBytes } from 'crypto';
+```typescript
+import {
+  bytesEqual,
+  deriveKeySet,
+  fromHex,
+  hmacSha256Truncated,
+  toHex,
+} from './bluKeyCrypto.ts';
 
 /**
  * Session frame composer for BluKey 168-byte dispatch frames.
  *
- * Implements the documented frame layout and integrity derivation so that
- * dispatch frames can be prepared locally when the Operator API is
- * unreachable (e.g., network-disconnected field deployments).
- *
- * Frame layout (168 bytes total):
- *   0–7    header (protocol version, balance mode, account/reserved)
- *   10–15  issue timestamp (BCD, YY MM DD HH MM SS)
- *   28–31  structural delimiter (A5 A5 A5 A5)
- *   32–39  machine key (static per device)
- *   40–47  session id
- *   48–51  amount (BCD, cents)
- *   52–57  expiry (BCD, YY MM DD HH MM)
- *   58–63  machine type code
- *   64–151 reserved
- *   152–159 frame integrity digest (16 bytes, over bytes 0–151)
- *   160–167 device fingerprint (8 bytes)
+ * Frame layout (168 bytes):
+ *   0-7     header (protocol version, balance mode, account/reserved)
+ *   10-15   issue timestamp (BCD, YY MM DD HH MM SS)
+ *   28-31   structural delimiter (A5 A5 A5 A5)
+ *   32-39   machine key (static per device)
+ *   40-47   session id
+ *   48-51   amount (big-endian uint32, cents)
+ *   52-57   expiry (BCD, YY MM DD HH MM)
+ *   58-63   machine type code
+ *   64-151  reserved
+ *   152-159 frame integrity digest (16 bytes, over bytes 0-151)
+ *   160-167 device fingerprint (8 bytes)
  */
 
-/** Protocol reference constant used for frame key derivation (public SDK reference). */
-export const PROTOCOL_SEED = '25c89e2fc40c2ea4215ae66c821ed11f';
-
-const SEED_DERIVATION_MASK = 0x3c;
-
 export const FRAME_TOTAL_BYTES = 168;
-export const FRAME_DELIMITER = Buffer.from([0xa5, 0xa5, 0xa5, 0xa5]);
+export const FRAME_HEX_LENGTH = FRAME_TOTAL_BYTES * 2;
+export const FRAME_DELIMITER = new Uint8Array([0xa5, 0xa5, 0xa5, 0xa5]);
+export const DIGEST_OFFSET = 152;
+export const DIGEST_LENGTH = 16;
+export const FINGERPRINT_OFFSET = 160;
+export const FINGERPRINT_LENGTH = 8;
 
 export interface ComposeSessionFrameOptions {
   deviceId: string;
@@ -36,48 +39,20 @@ export interface ComposeSessionFrameOptions {
   /** Vend amount in cents */
   amountCents: number;
   /** 8 bytes, static per device; defaults to zeros */
-  machineKey?: Buffer;
+  machineKey?: Uint8Array;
   /** 0x00 = laundry, 0xff = vending */
   machineTypeCode?: number;
-  /** 8 bytes; generated when omitted. Injectable for deterministic tests. */
-  sessionId?: Buffer;
+  /** 8 bytes; random when omitted. Injectable for deterministic tests. */
+  sessionId?: Uint8Array;
   /** Defaults to now */
   issuedAt?: Date;
   /** Session lifetime in hours; default 24 */
   validityHours?: number;
 }
 
-/** Derive the 32-byte frame key for a device from the protocol seed. */
-export function deriveFrameKey(deviceId: string): Buffer {
-  const seed = Buffer.from(PROTOCOL_SEED, 'hex');
-  const idBytes = Buffer.from(deviceId, 'ascii');
-  const material = Buffer.concat([seed, idBytes]);
-  const key = Buffer.alloc(32);
-  for (let i = 0; i < 32; i += 1) {
-    key[i] = material[i % material.length] ^ SEED_DERIVATION_MASK;
-  }
-  return key;
-}
-
-/** Compute the 16-byte integrity digest over frame bytes 0–151. */
-export function computeFrameDigest(frameBytes0to151: Buffer, deviceId: string): Buffer {
-  const key = deriveFrameKey(deviceId);
-  const digest = createHmac('sha256', key).update(frameBytes0to151).digest();
-  return digest.subarray(0, 16);
-}
-
-function toBcd(value: number, byteCount: number): Buffer {
-  const out = Buffer.alloc(byteCount);
-  let v = Math.floor(Math.abs(value));
-  for (let i = byteCount - 1; i >= 0; i -= 1) {
-    const low = v % 10;
-    v = Math.floor(v / 10);
-    const high = v % 10;
-    v = Math.floor(v / 10);
-    out[i] = (high << 4) | low;
-  }
-  return out;
-}
+// ---------------------------------------------------------------------------
+// BCD encoders
+// ---------------------------------------------------------------------------
 
 function bcdByte(field: number): number {
   const f = Math.floor(Math.abs(field));
@@ -85,8 +60,8 @@ function bcdByte(field: number): number {
 }
 
 /** YY MM DD HH MM SS as BCD (6 bytes), UTC. */
-function encodeTimestamp(date: Date): Buffer {
-  return Buffer.from([
+function encodeTimestamp(date: Date): Uint8Array {
+  return new Uint8Array([
     bcdByte(date.getUTCFullYear() % 100),
     bcdByte(date.getUTCMonth() + 1),
     bcdByte(date.getUTCDate()),
@@ -96,9 +71,9 @@ function encodeTimestamp(date: Date): Buffer {
   ]);
 }
 
-/** YY MM DD HH MM as BCD (6 bytes), UTC. */
-function encodeExpiry(date: Date): Buffer {
-  return Buffer.from([
+/** YY MM DD HH MM as BCD (5 bytes), UTC. */
+function encodeExpiry(date: Date): Uint8Array {
+  return new Uint8Array([
     bcdByte(date.getUTCFullYear() % 100),
     bcdByte(date.getUTCMonth() + 1),
     bcdByte(date.getUTCDate()),
@@ -107,80 +82,182 @@ function encodeExpiry(date: Date): Buffer {
   ]);
 }
 
+function randomBytes(length: number): Uint8Array {
+  const out = new Uint8Array(length);
+  globalThis.crypto.getRandomValues(out);
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Digest
+// ---------------------------------------------------------------------------
+
+/** 16-byte integrity digest over frame bytes 0-151, keyed by the device key. */
+export async function computeFrameDigest(
+  frameBytes0to151: Uint8Array,
+  deviceId: string
+): Promise<Uint8Array> {
+  const { deviceKey } = deriveKeySet(deviceId);
+  return hmacSha256Truncated(deviceKey, frameBytes0to151, DIGEST_LENGTH);
+}
+
+// ---------------------------------------------------------------------------
+// Composition
+// ---------------------------------------------------------------------------
+
 /** Compose a complete 168-byte dispatch frame; returns uppercase hex (336 chars). */
-export function composeSessionFrame(options: ComposeSessionFrameOptions): string {
+export async function composeSessionFrame(
+  options: ComposeSessionFrameOptions
+): Promise<string> {
   const {
     deviceId,
     machineFingerprint,
     amountCents,
-    machineKey = Buffer.alloc(8),
+    machineKey = new Uint8Array(8),
     machineTypeCode = 0x00,
     sessionId = randomBytes(8),
     issuedAt = new Date(),
     validityHours = 24,
   } = options;
 
-  const fingerprint = Buffer.from(machineFingerprint, 'hex');
-  if (fingerprint.length !== 8) {
+  const fingerprint = fromHex(machineFingerprint);
+  if (fingerprint.length !== FINGERPRINT_LENGTH) {
     throw new Error('machineFingerprint must be 16 hex chars (8 bytes)');
   }
-  if (machineKey.length !== 8) {
-    throw new Error('machineKey must be 8 bytes');
+  if (machineKey.length !== 8) throw new Error('machineKey must be 8 bytes');
+  if (sessionId.length !== 8) throw new Error('sessionId must be 8 bytes');
+  if (!Number.isFinite(amountCents) || amountCents < 0) {
+    throw new Error('amountCents must be a finite non-negative number');
   }
 
-  const frame = Buffer.alloc(FRAME_TOTAL_BYTES);
+  const frame = new Uint8Array(FRAME_TOTAL_BYTES);
 
-  // Bytes 0–7: header
   frame[0] = 0x00; // protocol version
   frame[1] = 0x01; // funded balance mode (Gen2)
 
-  // Bytes 10–15: issue timestamp
-  encodeTimestamp(issuedAt).copy(frame, 10);
+  frame.set(encodeTimestamp(issuedAt), 10);
+  frame.set(FRAME_DELIMITER, 28);
+  frame.set(machineKey, 32);
+  frame.set(sessionId, 40);
 
-  // Bytes 28–31: structural delimiter
-  FRAME_DELIMITER.copy(frame, 28);
+  const amount = Math.floor(amountCents) >>> 0;
+  frame[48] = (amount >>> 24) & 0xff;
+  frame[49] = (amount >>> 16) & 0xff;
+  frame[50] = (amount >>> 8) & 0xff;
+  frame[51] = amount & 0xff;
 
-  // Bytes 32–39: machine key
-  machineKey.copy(frame, 32);
-
-  // Bytes 40–47: session id
-  sessionId.copy(frame, 40);
-
-  // Bytes 48–51: amount (BCD, cents)
-  toBcd(amountCents, 4).copy(frame, 48);
-
-  // Bytes 52–57: expiry
-  const expiresAt = new Date(issuedAt.getTime() + validityHours * 3_600_000);
-  encodeExpiry(expiresAt).copy(frame, 52);
-
-  // Bytes 58–63: machine type code
+  frame.set(encodeExpiry(new Date(issuedAt.getTime() + validityHours * 3_600_000)), 52);
   frame.fill(machineTypeCode & 0xff, 58, 64);
 
-  // Bytes 152–159: integrity digest over bytes 0–151
-  computeFrameDigest(frame.subarray(0, 152), deviceId).copy(frame, 152);
+  const digest = await computeFrameDigest(frame.subarray(0, DIGEST_OFFSET), deviceId);
+  frame.set(digest, DIGEST_OFFSET);
+  frame.set(fingerprint, FINGERPRINT_OFFSET);
 
-  // Bytes 160–167: device fingerprint
-  fingerprint.copy(frame, 160);
-
-  return frame.toString('hex').toUpperCase();
+  return toHex(frame);
 }
 
-/** Convenience: compose and return Base64. */
-export function composeSessionFrameBase64(options: ComposeSessionFrameOptions): string {
-  return Buffer.from(composeSessionFrame(options), 'hex').toString('base64');
+/** Compose and return Base64. */
+export async function composeSessionFrameBase64(
+  options: ComposeSessionFrameOptions
+): Promise<string> {
+  const bytes = fromHex(await composeSessionFrame(options));
+  let binary = '';
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary);
 }
 
-/** Parse the BF03260C post-write confirmation readback. */
+// ---------------------------------------------------------------------------
+// Verification
+// ---------------------------------------------------------------------------
+
+export interface FrameVerification {
+  valid: boolean;
+  digestMatches: boolean;
+  delimiterValid: boolean;
+  sizeValid: boolean;
+  fingerprintHex: string | null;
+  expectedDigestHex: string | null;
+  actualDigestHex: string | null;
+  issues: string[];
+}
+
+/**
+ * Recompute the integrity digest over bytes 0-151 and compare with the digest
+ * embedded at bytes 152-159. A frame that passes here was composed with the
+ * correct derived device key.
+ */
+export async function verifySessionFrame(
+  frameHex: string,
+  deviceId: string
+): Promise<FrameVerification> {
+  const issues: string[] = [];
+
+  if (frameHex.length !== FRAME_HEX_LENGTH) {
+    return {
+      valid: false,
+      digestMatches: false,
+      delimiterValid: false,
+      sizeValid: false,
+      fingerprintHex: null,
+      expectedDigestHex: null,
+      actualDigestHex: null,
+      issues: [`Frame size mismatch: expected ${FRAME_HEX_LENGTH} hex chars, got ${frameHex.length}`],
+    };
+  }
+
+  let bytes: Uint8Array;
+  try {
+    bytes = fromHex(frameHex);
+  } catch (err) {
+    return {
+      valid: false,
+      digestMatches: false,
+      delimiterValid: false,
+      sizeValid: true,
+      fingerprintHex: null,
+      expectedDigestHex: null,
+      actualDigestHex: null,
+      issues: [err instanceof Error ? err.message : 'Invalid frame hex'],
+    };
+  }
+
+  const delimiterValid = bytesEqual(bytes.subarray(28, 32), FRAME_DELIMITER);
+  if (!delimiterValid) issues.push('Structural delimiter A5A5A5A5 missing at bytes 28-31');
+
+  const expectedDigest = await computeFrameDigest(bytes.subarray(0, DIGEST_OFFSET), deviceId);
+  const actualDigest = bytes.subarray(DIGEST_OFFSET, DIGEST_OFFSET + DIGEST_LENGTH);
+  const digestMatches = bytesEqual(expectedDigest, actualDigest);
+  if (!digestMatches) issues.push('Frame integrity digest mismatch at bytes 152-159');
+
+  const fingerprintHex = toHex(
+    bytes.subarray(FINGERPRINT_OFFSET, FINGERPRINT_OFFSET + FINGERPRINT_LENGTH)
+  );
+
+  return {
+    valid: delimiterValid && digestMatches,
+    digestMatches,
+    delimiterValid,
+    sizeValid: true,
+    fingerprintHex,
+    expectedDigestHex: toHex(expectedDigest),
+    actualDigestHex: toHex(actualDigest),
+    issues,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Transaction confirmation
+// ---------------------------------------------------------------------------
+
 export interface TransactionConfirmation {
   success: boolean;
   pending: boolean;
   errorCode: number;
 }
 
-export function parseTransactionConfirmation(data: Buffer): TransactionConfirmation {
-  if (data.length < 1) {
-    return { success: false, pending: false, errorCode: 0xff };
-  }
+/** Parse the post-write confirmation readback from the token characteristic. */
+export function parseTransactionConfirmation(data: Uint8Array): TransactionConfirmation {
+  if (data.length < 1) return { success: false, pending: false, errorCode: 0xff };
   const status = data[0];
   const errorCode = data.length >= 2 ? data[1] : 0xff;
   return {
@@ -189,3 +266,4 @@ export function parseTransactionConfirmation(data: Buffer): TransactionConfirmat
     errorCode,
   };
 }
+```
