@@ -1437,18 +1437,4 @@ export const UnifiedMachineDashboard: React.FC<UnifiedMachineDashboardProps> = (
     </div>
   );
 };
-import { composeSessionFrame, parseTransactionConfirmation } from '../data/sessionFrameComposer';
-
-// Mode: "Local Frame Composer" — offline fallback when the Operator API is unreachable
-const frameHex = composeSessionFrame({
-  deviceId: connectedDevice.id,
-  machineFingerprint: savedProfile.fingerprint, // bytes 160–167 expected by Token168Inspector
-  amountCents: selectedCycle.priceCents,
-  machineKey: savedProfile.machineKey,
-  machineTypeCode: savedProfile.type === 'vending' ? 0xff : 0x00,
-});
-// frameHex then flows through the existing Token168Inspector pre-flight
-// (fresh timestamp, valid delimiter, matching fingerprint all pass)
-// before the write to BF03260C, then read back and call
-// parseTransactionConfirmation(readback) to confirm dispatch.
 
